@@ -531,9 +531,11 @@ type ServiceMonitorUpdater func(*monitoringv1.ServiceMonitor) error
 // GenerateServiceMonitor generates a prometheus-operator ServiceMonitor object
 // based on the passed Service object.
 func GenerateServiceMonitor(s *corev1.Service) *monitoringv1.ServiceMonitor {
-	labels := make(map[string]string)
+	labels := make(map[string]string, len(s.ObjectMeta.Labels))
+	selectorLabels := make(map[string]string, len(s.ObjectMeta.Labels))
 	for k, v := range s.ObjectMeta.Labels {
 		labels[k] = v
+		selectorLabels[k] = v
 	}
 	endpoints := populateEndpointsFromServicePorts(s)
 	boolTrue := true
@@ -556,7 +558,7 @@ func GenerateServiceMonitor(s *corev1.Service) *monitoringv1.ServiceMonitor {
 		},
 		Spec: monitoringv1.ServiceMonitorSpec{
 			Selector: metav1.LabelSelector{
-				MatchLabels: labels,
+				MatchLabels: selectorLabels,
 			},
 			Endpoints: endpoints,
 		},

@@ -50,6 +50,100 @@ var _ = Describe("Operator startup tests", func() {
 				}
 			}
 		})
+
+		It("Sets user-monitoring=false label without modifying selector matchLabels", func() {
+			service := &corev1.Service{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "metrics",
+					Namespace: "test-ns",
+					Labels: map[string]string{
+						"name": "file-integrity-operator",
+					},
+				},
+				Spec: corev1.ServiceSpec{
+					Ports: []corev1.ServicePort{
+						{Name: metrics.ControllerMetricsServiceName},
+					},
+				},
+			}
+			serviceMonitor := common.GenerateServiceMonitor(service)
+			configureMetricsEndpoints(serviceMonitor, "test-ns")
+
+			Expect(serviceMonitor.Labels).To(HaveKeyWithValue(userMonitoringLabelKey, userMonitoringLabelValue))
+			Expect(serviceMonitor.Labels).To(HaveKeyWithValue("name", "file-integrity-operator"))
+			Expect(serviceMonitor.Spec.Selector.MatchLabels).To(HaveKeyWithValue("name", "file-integrity-operator"))
+			Expect(serviceMonitor.Spec.Selector.MatchLabels).ToNot(HaveKey(userMonitoringLabelKey))
+		})
+
+		It("Creates ServiceMonitor with user-monitoring=false label if it doesn't exist", func() {
+			ctx := context.Background()
+			fakeClient := fake.NewSimpleClientset()
+			ns := "test-ns"
+			service := &corev1.Service{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "metrics",
+					Namespace: ns,
+					Labels: map[string]string{
+						"name": "file-integrity-operator",
+					},
+				},
+				Spec: corev1.ServiceSpec{
+					Ports: []corev1.ServicePort{
+						{Name: metrics.ControllerMetricsServiceName},
+					},
+				},
+			}
+
+			serviceMonitor := common.GenerateServiceMonitor(service)
+			configureMetricsEndpoints(serviceMonitor, ns)
+
+			err := createOrUpdateServiceMonitor(ctx, fakeClient.MonitoringV1(), ns, serviceMonitor)
+			Expect(err).To(BeNil())
+
+			created, err := fakeClient.MonitoringV1().ServiceMonitors(ns).Get(ctx, "metrics", v1.GetOptions{})
+			Expect(err).To(BeNil())
+			Expect(created.Labels).To(HaveKeyWithValue(userMonitoringLabelKey, userMonitoringLabelValue))
+			Expect(created.Spec.Selector.MatchLabels).ToNot(HaveKey(userMonitoringLabelKey))
+		})
+
+		It("Updates existing ServiceMonitor to add user-monitoring=false while preserving existing labels", func() {
+			ctx := context.Background()
+			fakeClient := fake.NewSimpleClientset()
+			ns := "test-ns"
+			service := &corev1.Service{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "metrics",
+					Namespace: ns,
+					Labels: map[string]string{
+						"name": "file-integrity-operator",
+					},
+				},
+				Spec: corev1.ServiceSpec{
+					Ports: []corev1.ServicePort{
+						{Name: metrics.ControllerMetricsServiceName},
+					},
+				},
+			}
+
+			// Simulate a pre-upgrade ServiceMonitor missing the user-monitoring label
+			existing := common.GenerateServiceMonitor(service)
+			existing.Labels["custom-label"] = "keep-me"
+			_, err := fakeClient.MonitoringV1().ServiceMonitors(ns).Create(ctx, existing, v1.CreateOptions{})
+			Expect(err).To(BeNil())
+
+			desired := common.GenerateServiceMonitor(service)
+			configureMetricsEndpoints(desired, ns)
+
+			err = createOrUpdateServiceMonitor(ctx, fakeClient.MonitoringV1(), ns, desired)
+			Expect(err).To(BeNil())
+
+			updated, err := fakeClient.MonitoringV1().ServiceMonitors(ns).Get(ctx, "metrics", v1.GetOptions{})
+			Expect(err).To(BeNil())
+			Expect(updated.Labels).To(HaveKeyWithValue(userMonitoringLabelKey, userMonitoringLabelValue))
+			Expect(updated.Labels).To(HaveKeyWithValue("custom-label", "keep-me"))
+			Expect(updated.Spec.Selector.MatchLabels).ToNot(HaveKey(userMonitoringLabelKey))
+		})
+
 	})
 
 	Context("PrometheusRule", func() {
