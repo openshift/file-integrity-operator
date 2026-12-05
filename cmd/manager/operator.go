@@ -84,6 +84,11 @@ const (
 	operatorMetricsSecretName = "file-integrity-operator-metrics-token"
 	maxSecretRetries          = 10
 
+	// Exclude the operator ServiceMonitor from User Workload Monitoring,
+	// which prohibits file-based TLS config (caFile) used by cluster monitoring.
+	userMonitoringLabelKey   = "openshift.io/user-monitoring"
+	userMonitoringLabelValue = "false"
+
 	tlsProfileFetchTimeout = 30 * time.Second
 	// TLS profile changes are rare, deliberate admin actions, so a coarse
 	// poll interval is fine.
@@ -610,7 +615,12 @@ func createServiceMonitor(ctx context.Context, cfg *rest.Config, mClient *moncli
 
 	serviceMonitor := common.GenerateServiceMonitor(service)
 	configureMetricsEndpoints(serviceMonitor, namespace)
-	_, err = mClient.ServiceMonitors(namespace).Create(ctx, serviceMonitor, metav1.CreateOptions{})
+	return createOrUpdateServiceMonitor(ctx, mClient, namespace, serviceMonitor)
+}
+
+func createOrUpdateServiceMonitor(ctx context.Context, mClient monclientv1.MonitoringV1Interface,
+	namespace string, serviceMonitor *monitoring.ServiceMonitor) error {
+	_, err := mClient.ServiceMonitors(namespace).Create(ctx, serviceMonitor, metav1.CreateOptions{})
 	if err != nil && !kerr.IsAlreadyExists(err) {
 		return err
 	}
@@ -622,6 +632,12 @@ func createServiceMonitor(ctx context.Context, cfg *rest.Config, mClient *moncli
 		}
 		serviceMonitorCopy := currentServiceMonitor.DeepCopy()
 		serviceMonitorCopy.Spec = serviceMonitor.Spec
+		if serviceMonitorCopy.Labels == nil {
+			serviceMonitorCopy.Labels = make(map[string]string)
+		}
+		for k, v := range serviceMonitor.Labels {
+			serviceMonitorCopy.Labels[k] = v
+		}
 		if _, updateErr := mClient.ServiceMonitors(namespace).Update(ctx, serviceMonitorCopy,
 			metav1.UpdateOptions{}); updateErr != nil {
 			return updateErr
@@ -631,6 +647,10 @@ func createServiceMonitor(ctx context.Context, cfg *rest.Config, mClient *moncli
 }
 
 func configureMetricsEndpoints(serviceMonitor *monitoring.ServiceMonitor, namespace string) {
+	if serviceMonitor.Labels == nil {
+		serviceMonitor.Labels = make(map[string]string)
+	}
+	serviceMonitor.Labels[userMonitoringLabelKey] = userMonitoringLabelValue
 	serverName := fmt.Sprintf("metrics.%s.svc", namespace)
 	for i := range serviceMonitor.Spec.Endpoints {
 		if serviceMonitor.Spec.Endpoints[i].Port == metrics.ControllerMetricsServiceName {
