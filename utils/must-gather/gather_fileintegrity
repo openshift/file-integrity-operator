@@ -1,0 +1,95 @@
+#!/bin/bash
+# File Integrity Operator must-gather
+#
+# Collects FileIntegrity / FileIntegrityNodeStatus CRs and operator-namespace
+# artifacts needed for AIDE integrity investigations. Soft-skips when the
+# operator is not installed.
+#
+# Provenance: Phased Gates pg-must-gather gather_pg_fileintegrity (extended
+# to a full product must-gather layout).
+
+set -uo pipefail
+
+BIN=oc
+LOGS_DIR=${LOGS_DIR:-must-gather-logs}
+OPERATOR_NS="${FILE_INTEGRITY_OPERATOR_NAMESPACE:-openshift-file-integrity}"
+API_GROUP="fileintegrity.openshift.io"
+
+log() {
+  echo "file-integrity-must-gather: $*"
+}
+
+if ! ${BIN} get ns "${OPERATOR_NS}" -o name >/dev/null 2>&1; then
+  log "INFO: namespace ${OPERATOR_NS} not found; File Integrity Operator not installed — skipping"
+  exit 0
+fi
+
+if ! ${BIN} api-resources --api-group="${API_GROUP}" -o name >/dev/null 2>&1; then
+  log "INFO: ${API_GROUP} APIs not available — skipping"
+  exit 0
+fi
+
+mkdir -p "${LOGS_DIR}"
+
+# CRDs for this operator
+APIRESOURCES=$(${BIN} get crds -o jsonpath="{.items[*].metadata.name}" 2>/dev/null | tr ' ' '\n' | grep "${API_GROUP}" || true)
+
+for APIRESOURCE in ${APIRESOURCES}; do
+  [[ -z "${APIRESOURCE}" ]] && continue
+  NAMESPACES=$(${BIN} get "${APIRESOURCE}" --all-namespaces=true -o jsonpath='{range .items[*]}{@.metadata.namespace}{"\n"}{end}' 2>/dev/null | sort -u || true)
+  # Always include the operator NS even if no CRs yet (empty get.yaml is useful)
+  if [[ -z "${NAMESPACES}" ]]; then
+    NAMESPACES="${OPERATOR_NS}"
+  fi
+  for NAMESPACE in ${NAMESPACES}; do
+    [[ -z "${NAMESPACE}" ]] && continue
+    mkdir -p "${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}"
+    ${BIN} describe "${APIRESOURCE}" -n "${NAMESPACE}" >"${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/describe.log" 2>/dev/null || true
+    ${BIN} get "${APIRESOURCE}" -n "${NAMESPACE}" -o=yaml >"${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/get.yaml" 2>/dev/null || true
+  done
+done
+
+# Flat copies commonly expected by support / Insights leaves
+mkdir -p "${LOGS_DIR}/security/fileintegrity"
+${BIN} get fileintegritynodestatuses.fileintegrity.openshift.io -n "${OPERATOR_NS}" -o yaml \
+  >"${LOGS_DIR}/security/fileintegrity/fileintegritynodestatuses.yaml" 2>/dev/null || true
+${BIN} get fileintegrities.fileintegrity.openshift.io -n "${OPERATOR_NS}" -o yaml \
+  >"${LOGS_DIR}/security/fileintegrity/fileintegrities.yaml" 2>/dev/null || true
+
+# Operator namespace core resources + pod logs
+CORE_RESOURCES=(configmaps pods daemonsets deployments roles rolebindings serviceaccounts services leases events)
+mkdir -p "${LOGS_DIR}/${OPERATOR_NS}/pods"
+PODS=$(${BIN} get pods -n "${OPERATOR_NS}" -o jsonpath="{.items[*].metadata.name}" 2>/dev/null || true)
+for POD in ${PODS}; do
+  [[ -z "${POD}" ]] && continue
+  ${BIN} logs --all-containers=true -n "${OPERATOR_NS}" "${POD}" >"${LOGS_DIR}/${OPERATOR_NS}/pods/${POD}.log" 2>/dev/null || true
+  ${BIN} describe pods "${POD}" -n "${OPERATOR_NS}" >"${LOGS_DIR}/${OPERATOR_NS}/pods/${POD}-describe.log" 2>/dev/null || true
+  ${BIN} get pods "${POD}" -n "${OPERATOR_NS}" -o=yaml >"${LOGS_DIR}/${OPERATOR_NS}/pods/${POD}.yaml" 2>/dev/null || true
+done
+
+for APIRESOURCE in "${CORE_RESOURCES[@]}"; do
+  mkdir -p "${LOGS_DIR}/${OPERATOR_NS}/${APIRESOURCE}"
+  ${BIN} describe "${APIRESOURCE}" -n "${OPERATOR_NS}" >"${LOGS_DIR}/${OPERATOR_NS}/${APIRESOURCE}/describe.log" 2>/dev/null || true
+  ${BIN} get "${APIRESOURCE}" -n "${OPERATOR_NS}" -o=yaml >"${LOGS_DIR}/${OPERATOR_NS}/${APIRESOURCE}/get.yaml" 2>/dev/null || true
+done
+
+# Cluster-scoped RBAC tied to fileintegrity
+for APIRESOURCE in clusterroles clusterrolebindings; do
+  NAMES=$(${BIN} get "${APIRESOURCE}" -o jsonpath="{.items[*].metadata.name}" 2>/dev/null | tr ' ' '\n' | grep -E 'fileintegrity|file-integrity' || true)
+  for NAME in ${NAMES}; do
+    [[ -z "${NAME}" ]] && continue
+    mkdir -p "${LOGS_DIR}/${OPERATOR_NS}/${APIRESOURCE}"
+    ${BIN} describe "${APIRESOURCE}" "${NAME}" >"${LOGS_DIR}/${OPERATOR_NS}/${APIRESOURCE}/${NAME}-describe.log" 2>/dev/null || true
+    ${BIN} get "${APIRESOURCE}" "${NAME}" -o=yaml >"${LOGS_DIR}/${OPERATOR_NS}/${APIRESOURCE}/${NAME}.yaml" 2>/dev/null || true
+  done
+done
+
+# AIDE result ConfigMaps (failed integrity runs) — name pattern from operator docs
+mkdir -p "${LOGS_DIR}/${OPERATOR_NS}/aide-result-configmaps"
+${BIN} get configmaps -n "${OPERATOR_NS}" -o name 2>/dev/null | grep -E 'aide-ds-.*-failed' | while read -r cm; do
+  [[ -z "${cm}" ]] && continue
+  base=$(basename "${cm}")
+  ${BIN} get "${cm}" -n "${OPERATOR_NS}" -o=yaml >"${LOGS_DIR}/${OPERATOR_NS}/aide-result-configmaps/${base}.yaml" 2>/dev/null || true
+done
+
+log "collection completed"

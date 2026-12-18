@@ -557,3 +557,19 @@ release-images: package-version-to-tag push catalog
 .PHONY: changelog
 changelog:
 	@utils/update_changelog.sh "$(TAG)"
+
+# Must-gather image
+# =================
+MUST_GATHER_IMAGE_PATH?=quay.io/file-integrity-operator/must-gather
+MUST_GATHER_IMAGE_TAG?=latest
+
+.PHONY: must-gather-image
+must-gather-image:
+	$(RUNTIME) $(RUNTIME_BUILD_CMD) $(RUNTIME_BUILD_OPTS) -t $(MUST_GATHER_IMAGE_PATH):$(MUST_GATHER_IMAGE_TAG) -f images/must-gather/Dockerfile .
+
+.PHONY: must-gather-push
+must-gather-push: must-gather-image
+	$(RUNTIME) push $(MUST_GATHER_IMAGE_PATH):$(MUST_GATHER_IMAGE_TAG)
+
+.PHONY: must-gather
+must-gather: must-gather-image must-gather-push

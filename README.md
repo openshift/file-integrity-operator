@@ -214,6 +214,21 @@ LAST SEEN   TYPE      REASON                OBJECT                              
 40m         Warning   NodeIntegrityStatus   fileintegrity/example-fileintegrity   node ip-10-0-152-92.ec2.internal has changed! a:3,c:1,r:0 log:openshift-file-integrity/aide-ds-example-fileintegrity-ip-10-0-152-92.ec2.internal-failed
 ```
 
+## Must-gather support
+
+An `oc adm must-gather` image for collecting File Integrity Operator
+information for debugging or support can be built from this repository:
+
+```
+$ make must-gather-image
+$ oc adm must-gather --image=quay.io/file-integrity-operator/must-gather:latest
+```
+
+The collector gathers `FileIntegrity` / `FileIntegrityNodeStatus` CRs,
+operator-namespace pods/logs/RBAC, and failed AIDE result ConfigMaps. If the
+operator is not installed, it exits cleanly so it can be composed with other
+must-gather images.
+
 ## Testing
 ### Unit
 ```
